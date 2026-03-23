@@ -1,366 +1,457 @@
 import { Feather } from "@expo/vector-icons";
 import * as Haptics from "expo-haptics";
-import React, { useRef, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
   Animated,
-  Keyboard,
-  KeyboardAvoidingView,
+  Dimensions,
   Platform,
   Pressable,
   ScrollView,
+  StatusBar,
   StyleSheet,
   Text,
-  TextInput,
   View,
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
-import Colors from "@/constants/colors";
+const { width: SCREEN_W } = Dimensions.get("window");
+const BTN_GAP = 12;
+const BTN_COLS = 4;
+const BTN_SIZE = Math.floor((SCREEN_W - 48 - BTN_GAP * (BTN_COLS - 1)) / BTN_COLS);
 
-const C = Colors.light;
+type BtnType = "number" | "operator" | "equals" | "function";
 
-function GradientBackground() {
-  return (
-    <View style={StyleSheet.absoluteFill}>
-      <View style={styles.gradientTop} />
-      <View style={styles.gradientMiddle} />
-      <View style={styles.gradientBottom} />
-    </View>
-  );
+interface CalcButton {
+  label: string;
+  type: BtnType;
+  wide?: boolean;
+  icon?: React.ComponentProps<typeof Feather>["name"];
 }
 
-function InputField({
-  label,
-  icon,
-  value,
-  onChangeText,
-  placeholder,
-  error,
+const BUTTONS: CalcButton[][] = [
+  [
+    { label: "AC", type: "function" },
+    { label: "%", type: "function" },
+    { label: "⌫", type: "function", icon: "delete" },
+    { label: "÷", type: "operator" },
+  ],
+  [
+    { label: "7", type: "number" },
+    { label: "8", type: "number" },
+    { label: "9", type: "number" },
+    { label: "×", type: "operator" },
+  ],
+  [
+    { label: "4", type: "number" },
+    { label: "5", type: "number" },
+    { label: "6", type: "number" },
+    { label: "−", type: "operator" },
+  ],
+  [
+    { label: "1", type: "number" },
+    { label: "2", type: "number" },
+    { label: "3", type: "number" },
+    { label: "+", type: "operator" },
+  ],
+  [
+    { label: "00", type: "number" },
+    { label: "0", type: "number" },
+    { label: ".", type: "number" },
+    { label: "=", type: "equals" },
+  ],
+];
+
+function useCalcLogic() {
+  const [display, setDisplay] = useState("0");
+  const [expression, setExpression] = useState("");
+  const [justEvaluated, setJustEvaluated] = useState(false);
+  const [hasError, setHasError] = useState(false);
+
+  const handleInput = useCallback(
+    (label: string) => {
+      setHasError(false);
+
+      if (label === "AC") {
+        setDisplay("0");
+        setExpression("");
+        setJustEvaluated(false);
+        return;
+      }
+
+      if (label === "⌫") {
+        if (display.length <= 1 || display === "0") {
+          setDisplay("0");
+          if (justEvaluated) setExpression("");
+        } else {
+          setDisplay((d) => d.slice(0, -1));
+        }
+        setJustEvaluated(false);
+        return;
+      }
+
+      if (label === "=") {
+        if (!expression && display === "0") return;
+        try {
+          const fullExpr = expression + display;
+          const sanitized = fullExpr
+            .replace(/÷/g, "/")
+            .replace(/×/g, "*")
+            .replace(/−/g, "-");
+          // eslint-disable-next-line no-eval
+          const result = Function('"use strict"; return (' + sanitized + ")")();
+          if (!isFinite(result)) {
+            setDisplay("Error");
+            setHasError(true);
+            setExpression("");
+            return;
+          }
+          const formatted =
+            Number.isInteger(result)
+              ? String(result)
+              : parseFloat(result.toFixed(10)).toString();
+          setExpression(fullExpr + " =");
+          setDisplay(formatted);
+          setJustEvaluated(true);
+        } catch {
+          setDisplay("Error");
+          setHasError(true);
+          setExpression("");
+        }
+        return;
+      }
+
+      if (label === "%") {
+        try {
+          const val = parseFloat(display);
+          setDisplay(String(val / 100));
+          setJustEvaluated(false);
+        } catch {
+          /* skip */
+        }
+        return;
+      }
+
+      const isOp = ["÷", "×", "−", "+"].includes(label);
+
+      if (isOp) {
+        if (justEvaluated) {
+          setExpression(display + " " + label + " ");
+          setJustEvaluated(false);
+        } else {
+          setExpression((prev) => {
+            const trimmed = prev.trimEnd();
+            const lastChar = trimmed.slice(-1);
+            if (["÷", "×", "−", "+"].includes(lastChar)) {
+              return trimmed.slice(0, -1).trimEnd() + " " + label + " ";
+            }
+            return prev + display + " " + label + " ";
+          });
+        }
+        setDisplay("0");
+        return;
+      }
+
+      // digit / dot / 00
+      if (justEvaluated) {
+        setExpression("");
+        setJustEvaluated(false);
+        if (label === ".") {
+          setDisplay("0.");
+        } else if (label === "00") {
+          setDisplay("0");
+        } else {
+          setDisplay(label);
+        }
+        return;
+      }
+
+      if (label === ".") {
+        if (!display.includes(".")) setDisplay((d) => d + ".");
+        return;
+      }
+
+      if (label === "00") {
+        if (display === "0") return;
+        setDisplay((d) => (d.length >= 12 ? d : d + "00"));
+        return;
+      }
+
+      if (display === "0") {
+        setDisplay(label);
+      } else {
+        setDisplay((d) => (d.length >= 12 ? d : d + label));
+      }
+    },
+    [display, expression, justEvaluated]
+  );
+
+  return { display, expression, handleInput, hasError, justEvaluated };
+}
+
+function CalcButton({
+  btn,
+  onPress,
 }: {
-  label: string;
-  icon: React.ComponentProps<typeof Feather>["name"];
-  value: string;
-  onChangeText: (v: string) => void;
-  placeholder: string;
-  error?: string;
+  btn: CalcButton;
+  onPress: (label: string) => void;
 }) {
-  const [focused, setFocused] = useState(false);
-  const borderAnim = useRef(new Animated.Value(0)).current;
+  const scaleAnim = useRef(new Animated.Value(1)).current;
+  const glowAnim = useRef(new Animated.Value(0)).current;
 
-  const handleFocus = () => {
-    setFocused(true);
-    Animated.timing(borderAnim, {
-      toValue: 1,
-      duration: 200,
-      useNativeDriver: false,
-    }).start();
-  };
+  const isEquals = btn.type === "equals";
+  const isOperator = btn.type === "operator";
+  const isFunction = btn.type === "function";
 
-  const handleBlur = () => {
-    setFocused(false);
-    Animated.timing(borderAnim, {
-      toValue: 0,
-      duration: 200,
-      useNativeDriver: false,
-    }).start();
-  };
+  const handlePress = useCallback(() => {
+    Animated.sequence([
+      Animated.parallel([
+        Animated.spring(scaleAnim, {
+          toValue: 0.87,
+          tension: 300,
+          friction: 8,
+          useNativeDriver: true,
+        }),
+        Animated.timing(glowAnim, {
+          toValue: 1,
+          duration: 60,
+          useNativeDriver: false,
+        }),
+      ]),
+      Animated.parallel([
+        Animated.spring(scaleAnim, {
+          toValue: 1,
+          tension: 150,
+          friction: 6,
+          useNativeDriver: true,
+        }),
+        Animated.timing(glowAnim, {
+          toValue: 0,
+          duration: 300,
+          useNativeDriver: false,
+        }),
+      ]),
+    ]).start();
 
-  const borderColor = borderAnim.interpolate({
+    if (Platform.OS !== "web") {
+      Haptics.impactAsync(
+        isEquals
+          ? Haptics.ImpactFeedbackStyle.Medium
+          : Haptics.ImpactFeedbackStyle.Light
+      );
+    }
+    onPress(btn.label);
+  }, [btn.label, isEquals, onPress, scaleAnim, glowAnim]);
+
+  const btnBg = isEquals
+    ? "#FF8C00"
+    : isOperator
+    ? "#2A2A3A"
+    : isFunction
+    ? "#1E1E2E"
+    : "#141421";
+
+  const glowColor = isEquals
+    ? "#FF8C00"
+    : isOperator
+    ? "#7B68EE"
+    : "#4A4AFF";
+
+  const shadowOpacity = glowAnim.interpolate({
     inputRange: [0, 1],
-    outputRange: [error ? C.error : C.border, error ? C.error : C.primary],
+    outputRange: [0, 1],
   });
 
   return (
-    <View style={styles.fieldWrapper}>
-      <Text style={styles.fieldLabel}>{label}</Text>
+    <Pressable onPress={handlePress} style={styles.btnPressable}>
       <Animated.View
         style={[
-          styles.inputContainer,
-          { borderColor },
-          error ? styles.inputError : null,
+          styles.btnOuter,
+          {
+            width: BTN_SIZE,
+            height: BTN_SIZE,
+            borderRadius: BTN_SIZE / 2,
+            transform: [{ scale: scaleAnim }],
+          },
         ]}
       >
-        <Feather
-          name={icon}
-          size={18}
-          color={focused ? C.primary : error ? C.error : C.textMuted}
-          style={styles.inputIcon}
+        {/* Outer ring glow */}
+        <Animated.View
+          style={[
+            StyleSheet.absoluteFill,
+            {
+              borderRadius: BTN_SIZE / 2,
+              borderWidth: 1.5,
+              borderColor: glowColor,
+              opacity: shadowOpacity,
+            },
+          ]}
         />
-        <TextInput
-          style={styles.textInput}
-          value={value}
-          onChangeText={onChangeText}
-          onFocus={handleFocus}
-          onBlur={handleBlur}
-          placeholder={placeholder}
-          placeholderTextColor={C.textMuted}
-          keyboardType="decimal-pad"
-          returnKeyType="done"
-          onSubmitEditing={() => Keyboard.dismiss()}
-          selectionColor={C.primary}
-        />
-        {value.length > 0 && (
-          <Pressable
-            onPress={() => onChangeText("")}
-            hitSlop={12}
-            style={styles.clearButton}
-          >
-            <Feather name="x-circle" size={16} color={C.textMuted} />
-          </Pressable>
-        )}
-      </Animated.View>
-      {error ? (
-        <View style={styles.errorRow}>
-          <Feather name="alert-circle" size={12} color={C.error} />
-          <Text style={styles.errorText}>{error}</Text>
+
+        {/* Dark neumorphism shell */}
+        <View
+          style={[
+            styles.btnShell,
+            {
+              width: BTN_SIZE,
+              height: BTN_SIZE,
+              borderRadius: BTN_SIZE / 2,
+              backgroundColor: btnBg,
+            },
+            isEquals && styles.btnEqualsShell,
+            isOperator && styles.btnOperatorShell,
+          ]}
+        >
+          {/* Inner glass highlight */}
+          <View
+            style={[
+              styles.btnHighlight,
+              { borderRadius: BTN_SIZE / 2 - 2 },
+              isEquals && { backgroundColor: "rgba(255,200,100,0.12)" },
+              isOperator && { backgroundColor: "rgba(120,110,230,0.12)" },
+            ]}
+          />
+
+          {btn.icon ? (
+            <Feather
+              name={btn.icon}
+              size={22}
+              color={isFunction ? "#9090B0" : "#fff"}
+            />
+          ) : (
+            <Text
+              style={[
+                styles.btnLabel,
+                isEquals && styles.btnLabelEquals,
+                isOperator && styles.btnLabelOperator,
+                isFunction && styles.btnLabelFunction,
+              ]}
+            >
+              {btn.label}
+            </Text>
+          )}
         </View>
-      ) : null}
+      </Animated.View>
+    </Pressable>
+  );
+}
+
+function Display({
+  expression,
+  display,
+  hasError,
+}: {
+  expression: string;
+  display: string;
+  hasError: boolean;
+}) {
+  const fadeAnim = useRef(new Animated.Value(1)).current;
+  const scaleAnim = useRef(new Animated.Value(1)).current;
+  const prevDisplay = useRef(display);
+
+  useEffect(() => {
+    if (display !== prevDisplay.current) {
+      Animated.sequence([
+        Animated.parallel([
+          Animated.timing(fadeAnim, { toValue: 0.4, duration: 60, useNativeDriver: true }),
+          Animated.timing(scaleAnim, { toValue: 0.93, duration: 60, useNativeDriver: true }),
+        ]),
+        Animated.parallel([
+          Animated.timing(fadeAnim, { toValue: 1, duration: 150, useNativeDriver: true }),
+          Animated.spring(scaleAnim, { toValue: 1, tension: 200, friction: 10, useNativeDriver: true }),
+        ]),
+      ]).start();
+      prevDisplay.current = display;
+    }
+  }, [display, fadeAnim, scaleAnim]);
+
+  const displayFontSize =
+    display.length > 10 ? 36 : display.length > 7 ? 48 : 64;
+
+  return (
+    <View style={styles.displayContainer}>
+      <View style={styles.displayGlass}>
+        {/* Glass top shine */}
+        <View style={styles.displayShine} />
+
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          contentContainerStyle={styles.expressionScroll}
+        >
+          <Text style={styles.expressionText} numberOfLines={1}>
+            {expression || " "}
+          </Text>
+        </ScrollView>
+
+        <Animated.Text
+          style={[
+            styles.displayText,
+            { fontSize: displayFontSize },
+            hasError && styles.displayTextError,
+            {
+              opacity: fadeAnim,
+              transform: [{ scale: scaleAnim }],
+            },
+          ]}
+          numberOfLines={1}
+          adjustsFontSizeToFit
+        >
+          {display}
+        </Animated.Text>
+      </View>
     </View>
   );
 }
 
-export default function RateCalculatorScreen() {
+export default function CalculatorScreen() {
   const insets = useSafeAreaInsets();
-
-  const [quantity, setQuantity] = useState("");
-  const [rate, setRate] = useState("");
-  const [result, setResult] = useState<number | null>(null);
-  const [quantityError, setQuantityError] = useState("");
-  const [rateError, setRateError] = useState("");
-
-  const resultAnim = useRef(new Animated.Value(0)).current;
-  const buttonScaleAnim = useRef(new Animated.Value(1)).current;
-  const resultScaleAnim = useRef(new Animated.Value(0.8)).current;
-
-  const validate = (): boolean => {
-    let valid = true;
-
-    if (quantity.trim() === "") {
-      setQuantityError("Please enter a quantity");
-      valid = false;
-    } else if (isNaN(Number(quantity)) || Number(quantity) <= 0) {
-      setQuantityError("Enter a valid positive number");
-      valid = false;
-    } else {
-      setQuantityError("");
-    }
-
-    if (rate.trim() === "") {
-      setRateError("Please enter a rate per item");
-      valid = false;
-    } else if (isNaN(Number(rate)) || Number(rate) <= 0) {
-      setRateError("Enter a valid positive number");
-      valid = false;
-    } else {
-      setRateError("");
-    }
-
-    return valid;
-  };
-
-  const handleCalculate = () => {
-    Keyboard.dismiss();
-
-    Animated.sequence([
-      Animated.timing(buttonScaleAnim, {
-        toValue: 0.95,
-        duration: 80,
-        useNativeDriver: true,
-      }),
-      Animated.timing(buttonScaleAnim, {
-        toValue: 1,
-        duration: 80,
-        useNativeDriver: true,
-      }),
-    ]).start();
-
-    if (!validate()) {
-      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
-      return;
-    }
-
-    const total = Number(quantity) * Number(rate);
-    setResult(total);
-
-    Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-
-    resultScaleAnim.setValue(0.6);
-    resultAnim.setValue(0);
-    Animated.parallel([
-      Animated.spring(resultScaleAnim, {
-        toValue: 1,
-        tension: 80,
-        friction: 8,
-        useNativeDriver: true,
-      }),
-      Animated.timing(resultAnim, {
-        toValue: 1,
-        duration: 300,
-        useNativeDriver: true,
-      }),
-    ]).start();
-  };
-
-  const handleReset = () => {
-    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-    setQuantity("");
-    setRate("");
-    setQuantityError("");
-    setRateError("");
-
-    Animated.timing(resultAnim, {
-      toValue: 0,
-      duration: 200,
-      useNativeDriver: true,
-    }).start(() => {
-      setResult(null);
-    });
-  };
-
-  const formatCurrency = (val: number): string => {
-    return val.toLocaleString("en-US", {
-      minimumFractionDigits: 2,
-      maximumFractionDigits: 2,
-    });
-  };
+  const { display, expression, handleInput, hasError } = useCalcLogic();
+  const handleBtnPress = useCallback(
+    (label: string) => {
+      handleInput(label);
+    },
+    [handleInput]
+  );
 
   return (
-    <View style={[styles.root, { paddingTop: insets.top }]}>
-      <GradientBackground />
-      <KeyboardAvoidingView
-        style={styles.flex}
-        behavior={Platform.OS === "ios" ? "padding" : "height"}
-        keyboardVerticalOffset={0}
-      >
-        <Pressable onPress={Keyboard.dismiss} style={styles.flex}>
-          <ScrollView
-            contentContainerStyle={[
-              styles.scroll,
-              { paddingBottom: insets.bottom + 32 },
-            ]}
-            keyboardShouldPersistTaps="handled"
-            showsVerticalScrollIndicator={false}
-          >
-            <View style={styles.header}>
-              <View style={styles.iconBadge}>
-                <Feather name="percent" size={22} color={C.white} />
-              </View>
-              <Text style={styles.appTitle}>Rate Calculator</Text>
-              <Text style={styles.appSubtitle}>
-                Calculate total price instantly
-              </Text>
-            </View>
+    <View
+      style={[
+        styles.root,
+        {
+          paddingTop: insets.top,
+          paddingBottom: insets.bottom + 8,
+        },
+      ]}
+    >
+      <StatusBar barStyle="light-content" backgroundColor="#000" />
 
-            <View style={styles.card}>
-              <InputField
-                label="Quantity"
-                icon="package"
-                value={quantity}
-                onChangeText={(v) => {
-                  setQuantity(v);
-                  if (quantityError) setQuantityError("");
-                }}
-                placeholder="e.g. 10"
-                error={quantityError}
-              />
+      {/* Background layers */}
+      <View style={StyleSheet.absoluteFill}>
+        <View style={styles.bgBase} />
+        <View style={styles.bgGlow1} />
+        <View style={styles.bgGlow2} />
+        <View style={styles.bgGlow3} />
+      </View>
 
-              <View style={styles.divider} />
+      {/* App title */}
+      <View style={styles.titleRow}>
+        <Text style={styles.titleText}>Calculator</Text>
+        <View style={styles.titleDot} />
+      </View>
 
-              <InputField
-                label="Rate per Item"
-                icon="tag"
-                value={rate}
-                onChangeText={(v) => {
-                  setRate(v);
-                  if (rateError) setRateError("");
-                }}
-                placeholder="e.g. 25.00"
-                error={rateError}
-              />
+      {/* Display */}
+      <Display expression={expression} display={display} hasError={hasError} />
 
-              <View style={styles.buttonRow}>
-                <Animated.View
-                  style={[
-                    styles.calculateButtonWrapper,
-                    { transform: [{ scale: buttonScaleAnim }] },
-                  ]}
-                >
-                  <Pressable
-                    style={styles.calculateButton}
-                    onPress={handleCalculate}
-                    android_ripple={{ color: "rgba(255,255,255,0.2)" }}
-                  >
-                    <Feather
-                      name="zap"
-                      size={18}
-                      color={C.white}
-                      style={{ marginRight: 8 }}
-                    />
-                    <Text style={styles.calculateButtonText}>Calculate</Text>
-                  </Pressable>
-                </Animated.View>
-
-                <Pressable
-                  style={styles.resetButton}
-                  onPress={handleReset}
-                  android_ripple={{ color: "rgba(108,99,255,0.1)" }}
-                >
-                  <Feather name="refresh-cw" size={16} color={C.primary} />
-                </Pressable>
-              </View>
-            </View>
-
-            {result !== null && (
-              <Animated.View
-                style={[
-                  styles.resultCard,
-                  {
-                    opacity: resultAnim,
-                    transform: [{ scale: resultScaleAnim }],
-                  },
-                ]}
-              >
-                <View style={styles.resultHeader}>
-                  <Feather name="check-circle" size={18} color={C.success} />
-                  <Text style={styles.resultLabel}>Total Price</Text>
-                </View>
-
-                <Text style={styles.resultAmount}>${formatCurrency(result)}</Text>
-
-                <View style={styles.resultBreakdown}>
-                  <View style={styles.breakdownItem}>
-                    <Text style={styles.breakdownKey}>Quantity</Text>
-                    <Text style={styles.breakdownValue}>{quantity}</Text>
-                  </View>
-                  <View style={styles.breakdownDot} />
-                  <View style={styles.breakdownItem}>
-                    <Text style={styles.breakdownKey}>Rate</Text>
-                    <Text style={styles.breakdownValue}>
-                      ${formatCurrency(Number(rate))}
-                    </Text>
-                  </View>
-                  <View style={styles.breakdownDot} />
-                  <View style={styles.breakdownItem}>
-                    <Text style={styles.breakdownKey}>Total</Text>
-                    <Text style={[styles.breakdownValue, { color: C.primary }]}>
-                      ${formatCurrency(result)}
-                    </Text>
-                  </View>
-                </View>
-              </Animated.View>
-            )}
-
-            {result === null && (
-              <View style={styles.hintCard}>
-                <Feather name="info" size={16} color={C.primary} style={{ marginRight: 8 }} />
-                <Text style={styles.hintText}>
-                  Enter quantity and rate to calculate your total
-                </Text>
-              </View>
-            )}
-          </ScrollView>
-        </Pressable>
-      </KeyboardAvoidingView>
+      {/* Button grid */}
+      <View style={styles.grid}>
+        {BUTTONS.map((row, ri) => (
+          <View key={ri} style={styles.row}>
+            {row.map((btn) => (
+              <CalcButton key={btn.label} btn={btn} onPress={handleBtnPress} />
+            ))}
+          </View>
+        ))}
+      </View>
     </View>
   );
 }
@@ -368,256 +459,183 @@ export default function RateCalculatorScreen() {
 const styles = StyleSheet.create({
   root: {
     flex: 1,
-    backgroundColor: "#EEF2FF",
+    backgroundColor: "#08080F",
   },
-  flex: {
+  bgBase: {
+    ...StyleSheet.absoluteFillObject,
+    backgroundColor: "#08080F",
+  },
+  bgGlow1: {
+    position: "absolute",
+    top: -80,
+    left: -80,
+    width: 280,
+    height: 280,
+    borderRadius: 140,
+    backgroundColor: "#FF6A0020",
+  },
+  bgGlow2: {
+    position: "absolute",
+    top: 60,
+    right: -60,
+    width: 200,
+    height: 200,
+    borderRadius: 100,
+    backgroundColor: "#7B68EE18",
+  },
+  bgGlow3: {
+    position: "absolute",
+    bottom: 100,
+    left: -40,
+    width: 180,
+    height: 180,
+    borderRadius: 90,
+    backgroundColor: "#1A1A4020",
+  },
+  titleRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    paddingHorizontal: 28,
+    paddingTop: 8,
+    paddingBottom: 4,
+    gap: 8,
+  },
+  titleText: {
+    fontFamily: "Inter_600SemiBold",
+    fontSize: 17,
+    color: "#5A5A7A",
+    letterSpacing: 1.5,
+    textTransform: "uppercase",
+  },
+  titleDot: {
+    width: 6,
+    height: 6,
+    borderRadius: 3,
+    backgroundColor: "#FF8C00",
+  },
+  displayContainer: {
+    paddingHorizontal: 20,
+    paddingVertical: 8,
     flex: 1,
   },
-  gradientTop: {
+  displayGlass: {
+    flex: 1,
+    borderRadius: 28,
+    backgroundColor: "#0E0E1A",
+    borderWidth: 1,
+    borderColor: "#2A2A40",
+    paddingHorizontal: 24,
+    paddingVertical: 20,
+    justifyContent: "flex-end",
+    overflow: "hidden",
+    shadowColor: "#7B68EE",
+    shadowOffset: { width: 0, height: 0 },
+    shadowOpacity: 0.15,
+    shadowRadius: 20,
+    elevation: 10,
+  },
+  displayShine: {
     position: "absolute",
     top: 0,
     left: 0,
     right: 0,
-    height: 320,
-    backgroundColor: "#C7D2FE",
-    borderBottomLeftRadius: 60,
-    borderBottomRightRadius: 60,
+    height: 50,
+    borderTopLeftRadius: 28,
+    borderTopRightRadius: 28,
+    backgroundColor: "rgba(255,255,255,0.03)",
   },
-  gradientMiddle: {
-    position: "absolute",
-    top: 0,
-    left: "-20%",
-    width: "80%",
-    height: 280,
-    backgroundColor: "#A5B4FC",
-    borderBottomRightRadius: 200,
-    opacity: 0.5,
-  },
-  gradientBottom: {
-    position: "absolute",
-    top: 60,
-    right: "-10%",
-    width: "60%",
-    height: 200,
-    backgroundColor: "#DDD6FE",
-    borderBottomLeftRadius: 200,
-    opacity: 0.6,
-  },
-  scroll: {
-    paddingHorizontal: 24,
-    paddingTop: 20,
+  expressionScroll: {
     flexGrow: 1,
-  },
-  header: {
-    alignItems: "center",
-    marginBottom: 32,
-    paddingTop: 12,
-  },
-  iconBadge: {
-    width: 60,
-    height: 60,
-    borderRadius: 20,
-    backgroundColor: "#6C63FF",
-    alignItems: "center",
-    justifyContent: "center",
-    marginBottom: 14,
-    shadowColor: "#6C63FF",
-    shadowOffset: { width: 0, height: 8 },
-    shadowOpacity: 0.35,
-    shadowRadius: 16,
-    elevation: 8,
-  },
-  appTitle: {
-    fontSize: 28,
-    fontFamily: "Inter_700Bold",
-    color: "#1A1A2E",
-    letterSpacing: -0.5,
-    marginBottom: 6,
-  },
-  appSubtitle: {
-    fontSize: 15,
-    fontFamily: "Inter_400Regular",
-    color: "#5C5C8A",
-  },
-  card: {
-    backgroundColor: "#FFFFFF",
-    borderRadius: 24,
-    padding: 24,
-    shadowColor: "#6C63FF",
-    shadowOffset: { width: 0, height: 12 },
-    shadowOpacity: 0.1,
-    shadowRadius: 24,
-    elevation: 6,
-    marginBottom: 20,
-  },
-  fieldWrapper: {
-    marginBottom: 4,
-  },
-  fieldLabel: {
-    fontSize: 13,
-    fontFamily: "Inter_600SemiBold",
-    color: "#374151",
+    justifyContent: "flex-end",
     marginBottom: 8,
-    textTransform: "uppercase",
-    letterSpacing: 0.6,
   },
-  inputContainer: {
-    flexDirection: "row",
-    alignItems: "center",
-    backgroundColor: "#F8FAFF",
-    borderRadius: 14,
-    borderWidth: 1.5,
-    paddingHorizontal: 14,
-    height: 54,
-  },
-  inputError: {
-    backgroundColor: "#FEF2F2",
-  },
-  inputIcon: {
-    marginRight: 10,
-  },
-  textInput: {
-    flex: 1,
-    fontSize: 17,
-    fontFamily: "Inter_500Medium",
-    color: "#1A1A2E",
-  },
-  clearButton: {
-    padding: 4,
-  },
-  errorRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    marginTop: 6,
-    gap: 4,
-  },
-  errorText: {
-    fontSize: 12,
+  expressionText: {
     fontFamily: "Inter_400Regular",
-    color: "#EF4444",
-  },
-  divider: {
-    height: 1,
-    backgroundColor: "#F3F4F6",
-    marginVertical: 18,
-  },
-  buttonRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    marginTop: 22,
-    gap: 12,
-  },
-  calculateButtonWrapper: {
-    flex: 1,
-  },
-  calculateButton: {
-    backgroundColor: "#6C63FF",
-    borderRadius: 14,
-    height: 54,
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "center",
-    shadowColor: "#6C63FF",
-    shadowOffset: { width: 0, height: 6 },
-    shadowOpacity: 0.4,
-    shadowRadius: 12,
-    elevation: 6,
-  },
-  calculateButtonText: {
     fontSize: 16,
-    fontFamily: "Inter_700Bold",
-    color: "#FFFFFF",
-    letterSpacing: 0.2,
+    color: "#4A4A6A",
+    textAlign: "right",
   },
-  resetButton: {
-    width: 54,
-    height: 54,
-    borderRadius: 14,
-    borderWidth: 1.5,
-    borderColor: "#6C63FF",
+  displayText: {
+    fontFamily: "Inter_700Bold",
+    color: "#F0F0FF",
+    textAlign: "right",
+    letterSpacing: -2,
+  },
+  displayTextError: {
+    color: "#FF4444",
+    fontSize: 40,
+  },
+  grid: {
+    paddingHorizontal: 20,
+    paddingBottom: 8,
+    gap: BTN_GAP,
+  },
+  row: {
+    flexDirection: "row",
+    justifyContent: "space-between",
+    gap: BTN_GAP,
+  },
+  btnPressable: {
+    // Wrapper for pressable area
+  },
+  btnOuter: {
     alignItems: "center",
     justifyContent: "center",
-    backgroundColor: "#F5F3FF",
   },
-  resultCard: {
-    backgroundColor: "#FFFFFF",
-    borderRadius: 24,
-    padding: 24,
-    shadowColor: "#6C63FF",
-    shadowOffset: { width: 0, height: 12 },
-    shadowOpacity: 0.12,
-    shadowRadius: 24,
-    elevation: 6,
-    marginBottom: 20,
+  btnShell: {
+    alignItems: "center",
+    justifyContent: "center",
+    shadowColor: "#000",
+    shadowOffset: { width: 4, height: 8 },
+    shadowOpacity: 0.7,
+    shadowRadius: 12,
+    elevation: 12,
+    overflow: "hidden",
     borderWidth: 1,
-    borderColor: "#EDE9FE",
+    borderColor: "#2A2A3A",
+    borderTopColor: "#3A3A50",
+    borderBottomColor: "#0A0A14",
   },
-  resultHeader: {
-    flexDirection: "row",
-    alignItems: "center",
-    marginBottom: 12,
-    gap: 8,
+  btnEqualsShell: {
+    borderColor: "#FF9A20",
+    borderTopColor: "#FFB040",
+    borderBottomColor: "#CC6A00",
+    shadowColor: "#FF8C00",
+    shadowOpacity: 0.6,
   },
-  resultLabel: {
-    fontSize: 14,
-    fontFamily: "Inter_600SemiBold",
-    color: "#10B981",
-    textTransform: "uppercase",
-    letterSpacing: 0.8,
+  btnOperatorShell: {
+    borderColor: "#3A3A5A",
+    borderTopColor: "#4A4A7A",
+    borderBottomColor: "#1A1A2A",
+    shadowColor: "#7B68EE",
+    shadowOpacity: 0.4,
   },
-  resultAmount: {
-    fontSize: 48,
-    fontFamily: "Inter_700Bold",
-    color: "#1A1A2E",
-    letterSpacing: -1.5,
-    marginBottom: 20,
+  btnHighlight: {
+    ...StyleSheet.absoluteFillObject,
+    backgroundColor: "rgba(255,255,255,0.04)",
+    borderTopLeftRadius: 999,
+    borderTopRightRadius: 999,
+    top: 0,
+    bottom: "50%",
   },
-  resultBreakdown: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "space-between",
-    backgroundColor: "#F8F7FF",
-    borderRadius: 14,
-    padding: 16,
-  },
-  breakdownItem: {
-    alignItems: "center",
-    flex: 1,
-  },
-  breakdownKey: {
-    fontSize: 11,
+  btnLabel: {
     fontFamily: "Inter_500Medium",
-    color: "#9CA3AF",
-    textTransform: "uppercase",
-    letterSpacing: 0.5,
-    marginBottom: 4,
+    fontSize: 22,
+    color: "#C8C8E8",
   },
-  breakdownValue: {
-    fontSize: 15,
-    fontFamily: "Inter_600SemiBold",
-    color: "#374151",
+  btnLabelEquals: {
+    fontFamily: "Inter_700Bold",
+    fontSize: 26,
+    color: "#FFFFFF",
   },
-  breakdownDot: {
-    width: 4,
-    height: 4,
-    borderRadius: 2,
-    backgroundColor: "#E5E7EB",
-    marginHorizontal: 4,
+  btnLabelOperator: {
+    fontFamily: "Inter_500Medium",
+    fontSize: 24,
+    color: "#A090FF",
   },
-  hintCard: {
-    flexDirection: "row",
-    alignItems: "center",
-    backgroundColor: "#F5F3FF",
-    borderRadius: 14,
-    padding: 16,
-    borderWidth: 1,
-    borderColor: "#EDE9FE",
-  },
-  hintText: {
-    flex: 1,
-    fontSize: 14,
-    fontFamily: "Inter_400Regular",
-    color: "#5C5C8A",
-    lineHeight: 20,
+  btnLabelFunction: {
+    fontFamily: "Inter_500Medium",
+    fontSize: 20,
+    color: "#7070A0",
   },
 });
